@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -49,39 +49,33 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Create signing key (first run only)
-        env:
-          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-        run: |
-          set -e
-          if [ ! -f signing/release.jks ]; then
-            SP="${SIGNING_STORE_PASSWORD:-animatsiya2026}"
-            KP="${SIGNING_KEY_PASSWORD:-animatsiya2026}"
-            AL="${SIGNING_KEY_ALIAS:-animatsiya}"
-            mkdir -p signing
-            keytool -genkeypair -v -keystore signing/release.jks -alias "$AL" -keyalg RSA -keysize 2048 -validity 10000 -storepass "$SP" -keypass "$KP" -dname "CN=Animatsiya, OU=Dev, O=Abdulaziz, L=Fergana, C=UZ"
-            git config user.name "github-actions"
-            git config user.email "github-actions@users.noreply.github.com"
-            git add signing/release.jks
-            git commit -m "Add release signing key [skip ci]"
-            git push
-          else
-            echo "Signing key exists"
-          fi
-
       - name: Build release APK
-        env:
-          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
         run: gradle :app:assembleRelease --stacktrace --no-daemon
+
+      # Kalit repoda shifrlangan (signing/kalit.p12.gpg), paroli faqat KALIT secret'ida.
+      # Secret bo'lmasa, build faqat sinov uchun: telefondagi ilova ustiga o'rnatilmaydi.
+      - name: Imzolash
+        id: imzo
+        env:
+          KALIT: ${{ secrets.KALIT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$KALIT" ]; then
+            echo "::warning::KALIT secret'i yo'q. Bu APK faqat sinov uchun, telefonga o'rnatmang."
+            echo "belgi=-SINOV" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for f in app/build/outputs/apk/release/*.apk; do
+            bash signing/imzola.sh "$f" "$RUNNER_TEMP/imzoli.apk"
+            mv "$RUNNER_TEMP/imzoli.apk" "$f"
+          done
+          echo "tayyor=1" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Animatsiya-apk
+          name: Animatsiya-apk${{ steps.imzo.outputs.belgi }}
           path: app/build/outputs/apk/release/*.apk
 
       - name: Unit tests and lint
