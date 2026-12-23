@@ -1,0 +1,60 @@
+name: Kalit sinovi (vaqtinchalik)
+on:
+  push:
+    branches: [ kalit-almashtirish ]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sinov:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [28, 34]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tayyorlash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch -q --depth 1 origin main
+          mkdir t && git show FETCH_HEAD:signing/release.jks > t/eski.jks
+          gh run download 50259700000 -R "$GITHUB_REPOSITORY" -n Animatsiya-apk -D t
+          mv t/app-release.apk t/eski.apk
+          # sinov uchun bir martalik yangi kalit, haqiqiy skript bilan
+          export KALIT=$(openssl rand -hex 20)
+          mkdir t/signing && cp signing/imzola.sh t/signing/
+          keytool -genkeypair -keystore t/y.p12 -storetype PKCS12 -alias kalit -keyalg RSA -keysize 4096 -validity 100 -storepass "$KALIT" -dname "CN=Abdulaziz, C=UZ"
+          printf %s "$KALIT" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 --symmetric --cipher-algo AES256 -o t/signing/kalit.p12.gpg t/y.p12
+          S=$(ls -d $ANDROID_HOME/build-tools/*/apksigner | sort -V | tail -1); echo "$S"; $S --version
+          $S rotate --out t/signing/zanjir.bin --old-signer --ks t/eski.jks --ks-pass pass:animatsiya2026 --new-signer --ks t/y.p12 --ks-pass env:KALIT
+          bash t/signing/imzola.sh t/eski.apk t/yangi.apk
+          $S verify -v --min-sdk-version 28 --print-certs t/yangi.apk
+          cat > t/sinov.sh <<'S'
+          set -eux
+          P=developer.abdulaziz.animatsiya
+          adb root; sleep 5; adb wait-for-device
+          adb install t/eski.apk
+          adb shell "mkdir -p /data/data/$P/files && echo saqlandi > /data/data/$P/files/belgi.txt"
+          adb install -r t/yangi.apk
+          test "$(adb shell cat /data/data/$P/files/belgi.txt | tr -d '\r')" = saqlandi
+          adb shell monkey -p $P -c android.intent.category.LAUNCHER 1; sleep 6
+          adb shell pidof $P
+          if adb install -r -d t/eski.apk > t/soxta.txt 2>&1; then cat t/soxta.txt; echo "XATO: eski kalit qabul qilindi"; exit 1; fi
+          cat t/soxta.txt; grep -q INSTALL_FAILED_UPDATE_INCOMPATIBLE t/soxta.txt
+          echo "SINOV-OTDI"
+          S
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: default
+          disable-animations: true
+          script: bash t/sinov.sh
